@@ -1,90 +1,48 @@
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-evaluator}
-      POSTGRES_USER: ${POSTGRES_USER:-evaluator}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-evaluator}
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_password}
+      POSTGRES_DB: ${POSTGRES_DB:-startup_evaluator}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./infra/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./backend/db-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-evaluator}"]
-      interval: 5s
-      retries: 10
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - miniodata:/data
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-startup_evaluator}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    env_file: .env
+    build: ./backend
     environment:
-      POSTGRES_HOST: db
-      REDIS_URL: redis://redis:6379/0
-      S3_ENDPOINT_URL: http://minio:9000
-      LTI_PRIVATE_KEY_PATH: /app/infra/lti/keys/private.key
-      LTI_PUBLIC_KEY_PATH: /app/infra/lti/keys/public.key
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app_password}@db:5432/${POSTGRES_DB:-startup_evaluator}
+      TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app_password}@db:5432/startup_evaluator_test
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      UPLOAD_DIR: /app/uploads
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+    volumes:
+      - uploads:/app/uploads
     ports:
       - "8000:8000"
-    volumes:
-      - ./backend:/app/backend
-      - ./ai:/app/ai
-      - ./infra/lti/keys:/app/infra/lti/keys:ro
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_started
-
-  worker:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    command: celery -A config worker -l info
-    env_file: .env
-    environment:
-      POSTGRES_HOST: db
-      REDIS_URL: redis://redis:6379/0
-      S3_ENDPOINT_URL: http://minio:9000
-    volumes:
-      - ./backend:/app/backend
-      - ./ai:/app/ai
-    depends_on:
-      - backend
 
   frontend:
-    image: node:20-alpine
-    working_dir: /app
-    command: sh -c "npm install && npm run dev"
-    environment:
-      VITE_BACKEND_URL: http://backend:8000
+    build: ./frontend
     ports:
-      - "5173:5173"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      - "8080:80"
     depends_on:
       - backend
 
 volumes:
   pgdata:
-  miniodata:
+  uploads:
